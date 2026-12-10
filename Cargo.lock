@@ -199,7 +199,7 @@ dependencies = [
 [[package]]
 name = "my-utilities"
 version = "0.1.0"
-source = "git+https://github.com/thebigcoom8/my-utilities?rev=1e31a55ef8ebf8556c4e4a72185563c8fe29b580#1e31a55ef8ebf8556c4e4a72185563c8fe29b580"
+source = "git+https://github.com/thebigcoom8/my-utilities?rev=7da1b4939dad1da1efcfbef8e456fda9c7cbc44f#7da1b4939dad1da1efcfbef8e456fda9c7cbc44f"
 dependencies = [
  "serde",
 ]
