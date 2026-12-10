@@ -1,0 +1,16 @@
+   0.141866103s  INFO cargo::core::compiler::fingerprint: stale: changed "/workspaces/testing/my-utilities-main/game_utils/gambling_games/mod.rs"
+   0.141906438s  INFO cargo::core::compiler::fingerprint:           (vs) "/workspaces/testing/target/debug/.fingerprint/my-utilities-b2c67d73ac1cc792/dep-lib-my-utilities"
+   0.141913401s  INFO cargo::core::compiler::fingerprint:                FileTime { seconds: 1796929365, nanos: 759158148 } < FileTime { seconds: 1796929383, nanos: 825159057 }
+   0.142032633s  INFO cargo::core::compiler::fingerprint: fingerprint dirty for my-utilities v0.1.0 (/workspaces/testing)/Check { test: false }/TargetInner { ..: lib_target("my-utilities", ["lib"], "/workspaces/testing/my-utilities-main/lib.rs", Edition2021) }
+   0.142050346s  INFO cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(StaleItem(ChangedFile { reference: "/workspaces/testing/target/debug/.fingerprint/my-utilities-b2c67d73ac1cc792/dep-lib-my-utilities", reference_mtime: FileTime { seconds: 1796929365, nanos: 759158148 }, stale: "/workspaces/testing/my-utilities-main/game_utils/gambling_games/mod.rs", stale_mtime: FileTime { seconds: 1796929383, nanos: 825159057 } }))
+   0.146403856s  INFO cargo::core::compiler::fingerprint: stale: changed "/workspaces/testing/my-utilities-main/game_utils/gambling_games/mod.rs"
+   0.146459359s  INFO cargo::core::compiler::fingerprint:           (vs) "/workspaces/testing/target/debug/.fingerprint/my-utilities-ee9fa1ca1a17448b/dep-test-lib-my-utilities"
+   0.146469378s  INFO cargo::core::compiler::fingerprint:                FileTime { seconds: 1796929365, nanos: 840158152 } < FileTime { seconds: 1796929383, nanos: 825159057 }
+   0.146528357s  INFO cargo::core::compiler::fingerprint: fingerprint dirty for my-utilities v0.1.0 (/workspaces/testing)/Check { test: true }/TargetInner { ..: lib_target("my-utilities", ["lib"], "/workspaces/testing/my-utilities-main/lib.rs", Edition2021) }
+   0.146542294s  INFO cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(StaleItem(ChangedFile { reference: "/workspaces/testing/target/debug/.fingerprint/my-utilities-ee9fa1ca1a17448b/dep-test-lib-my-utilities", reference_mtime: FileTime { seconds: 1796929365, nanos: 840158152 }, stale: "/workspaces/testing/my-utilities-main/game_utils/gambling_games/mod.rs", stale_mtime: FileTime { seconds: 1796929383, nanos: 825159057 } }))
+   0.147223925s  INFO cargo::core::compiler::fingerprint: fingerprint dirty for my-utilities v0.1.0 (/workspaces/testing)/Check { test: false }/TargetInner { name: "my-utilities", doc: true, ..: with_path("/workspaces/testing/main.rs", Edition2021) }
+   0.147264991s  INFO cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(StaleDepFingerprint { name: "my_utilities" })
+   0.147686227s  INFO cargo::core::compiler::fingerprint: fingerprint dirty for my-utilities v0.1.0 (/workspaces/testing)/Check { test: true }/TargetInner { name: "my-utilities", doc: true, ..: with_path("/workspaces/testing/main.rs", Edition2021) }
+   0.147724458s  INFO cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(StaleDepFingerprint { name: "my_utilities" })
+    Checking my-utilities v0.1.0 (/workspaces/testing)
+    Finished dev [unoptimized + debuginfo] target(s) in 1.43s
