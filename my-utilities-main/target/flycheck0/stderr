@@ -1,8 +1,0 @@
-   0.028495042s  INFO cargo::core::compiler::fingerprint: fingerprint dirty for my-utilities v0.1.0 (/workspaces/testing/my-utilities-main)/Check { test: false }/TargetInner { name: "my-utilities", doc: true, ..: with_path("/workspaces/testing/my-utilities-main/main.rs", Edition2021) }
-   0.028529537s  INFO cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
-   0.028791314s  INFO cargo::core::compiler::fingerprint: fingerprint dirty for my-utilities v0.1.0 (/workspaces/testing/my-utilities-main)/Check { test: true }/TargetInner { name: "my-utilities", doc: true, ..: with_path("/workspaces/testing/my-utilities-main/main.rs", Edition2021) }
-   0.028801834s  INFO cargo::core::compiler::fingerprint:     dirty: FsStatusOutdated(Stale)
-    Checking my-utilities v0.1.0 (/workspaces/testing/my-utilities-main)
-error: could not compile `my-utilities` (bin "my-utilities" test) due to 2 previous errors
-warning: build failed, waiting for other jobs to finish...
-error: could not compile `my-utilities` (bin "my-utilities") due to 2 previous errors

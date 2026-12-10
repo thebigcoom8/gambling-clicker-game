@@ -8,10 +8,10 @@ use my_utilities::game_utils::clicker_game::{
     UpgradeKind,
 };
 use my_utilities::game_utils::gambling_games::{
-    blackjack_hit, blackjack_payout, blackjack_score, blackjack_stand, coin_flip, coin_flip_payout,
-    craps_payout, number_game, number_game_payout, play_craps, random_game, roulette_payout,
-    roulette_spin, roulette_won, slot_payout, slot_spin, start_blackjack, BlackjackHand, CoinSide,
-    RouletteBet,
+    blackjack_can_split, blackjack_hit, blackjack_score, blackjack_split as split_blackjack_hands,
+    blackjack_stand, coin_flip, coin_flip_payout, craps_payout, number_game, number_game_payout,
+    play_craps, random_game, roulette_payout, roulette_spin, roulette_won, slot_payout, slot_spin,
+    start_blackjack, BlackjackHand, CoinSide, RouletteBet,
 };
 use ratatui::{
     backend::CrosstermBackend,
@@ -121,7 +121,10 @@ impl Action {
             Action::Slots => {
                 "Wager reacts and match symbols. Press left/right to change wager.".to_string()
             }
-            Action::Blackjack => "Wager reacts, deal a hand, then hit or stand.".to_string(),
+            Action::Blackjack => {
+                "Wager reacts, then hit, stand, or press P to split a matching pair for another bet."
+                    .to_string()
+            }
             Action::Craps => "Roll dice: 7 or 11 wins; 2, 3, or 12 loses.".to_string(),
             Action::Roulette => "Choose a red, black, green, or number bet.".to_string(),
             Action::CoinFlip => "Choose heads or tails for a 1:1 payout.".to_string(),
@@ -167,18 +170,156 @@ struct App {
     game: ClickerGame,
     tab: Tab,
     selected: usize,
-    slot_wager: u64,
     casino_wager: u64,
     wager_input: Option<String>,
+    guess_input: Option<String>,
     roulette_bet: RouletteBet,
     coin_side: CoinSide,
     number_guess: u64,
     blackjack: Option<BlackjackHand>,
+    random_game_action: Option<Action>,
     feedback: String,
+    gambling_animation: Option<GamblingAnimation>,
     should_quit: bool,
     last_tick: Instant,
     save_path: PathBuf,
     dirty: bool,
+}
+
+struct GamblingAnimation {
+    action: Action,
+    started: Instant,
+    result: String,
+    craps_rolls: Option<Vec<u64>>,
+    blackjack_deal: Option<BlackjackDealAnimation>,
+}
+
+#[derive(Clone, Copy)]
+enum BlackjackCardRecipient {
+    Player,
+    Dealer,
+}
+
+struct BlackjackDealAnimation {
+    player_cards: Vec<u64>,
+    dealer_cards: Vec<u64>,
+    visible_player: usize,
+    visible_dealer: usize,
+    order: Vec<BlackjackCardRecipient>,
+}
+
+impl BlackjackDealAnimation {
+    fn visible_counts(&self, elapsed: Duration) -> (usize, usize) {
+        let revealed = ((elapsed.as_millis() / 350) as usize).min(self.order.len());
+        let player_count = self.order[..revealed]
+            .iter()
+            .filter(|hand| matches!(hand, BlackjackCardRecipient::Player))
+            .count();
+        let dealer_count = revealed - player_count;
+        (
+            (self.visible_player + player_count).min(self.player_cards.len()),
+            (self.visible_dealer + dealer_count).min(self.dealer_cards.len()),
+        )
+    }
+
+    fn message(&self, elapsed: Duration) -> String {
+        let dealt = ((elapsed.as_millis() / 350) as usize).min(self.order.len());
+        match self.order.get(dealt) {
+            Some(BlackjackCardRecipient::Player) => "Dealing to player...".to_string(),
+            Some(BlackjackCardRecipient::Dealer) => "Dealing to dealer...".to_string(),
+            None => "Cards dealt.".to_string(),
+        }
+    }
+}
+
+impl GamblingAnimation {
+    fn message(&self) -> String {
+        self.message_at(self.started.elapsed())
+    }
+
+    fn message_at(&self, elapsed: Duration) -> String {
+        let frame = (elapsed.as_millis() / 100) as usize;
+        match self.action {
+            Action::Slots => {
+                let symbols = [[1, 2, 3], [4, 5, 6], [7, 1, 2], [3, 5, 7]];
+                let row = symbols[frame % symbols.len()];
+                format!("Slots spinning: [{}, {}, {}]", row[0], row[1], row[2])
+            }
+            Action::Roulette => {
+                let wheel = ["| 00 |", "/ 17 /", "- 0 -", "\\ 32 \\"];
+                format!("Roulette spinning: {}", wheel[frame % wheel.len()])
+            }
+            Action::Craps => self.craps_message(elapsed),
+            Action::CoinFlip => {
+                let side = if frame % 2 == 0 { "HEADS" } else { "TAILS" };
+                format!("Coin flipping: {side}")
+            }
+            Action::Blackjack => self.blackjack_deal.as_ref().map_or_else(
+                || "Settling hand...".to_string(),
+                |deal| deal.message(elapsed),
+            ),
+            Action::NumberGame => {
+                let dots = [
+                    "Picking a number.",
+                    "Picking a number..",
+                    "Picking a number...",
+                ];
+                dots[frame % dots.len()].to_string()
+            }
+            _ => "Selecting a game...".to_string(),
+        }
+    }
+
+    fn duration(&self) -> Duration {
+        if let Some(rolls) = self.craps_rolls.as_ref().filter(|rolls| !rolls.is_empty()) {
+            return Duration::from_millis(rolls.len() as u64 * 600);
+        }
+        if let Some(deal) = self
+            .blackjack_deal
+            .as_ref()
+            .filter(|deal| !deal.order.is_empty())
+        {
+            return Duration::from_millis(deal.order.len() as u64 * 350);
+        }
+        Duration::from_millis(900)
+    }
+
+    fn craps_message(&self, elapsed: Duration) -> String {
+        let Some(rolls) = self.craps_rolls.as_ref().filter(|rolls| !rolls.is_empty()) else {
+            let dice = ["[1] [2]", "[3] [5]", "[6] [4]", "[2] [6]"];
+            let frame = (elapsed.as_millis() / 100) as usize;
+            return format!("Dice rolling: {}", dice[frame % dice.len()]);
+        };
+
+        let duration_ms = rolls.len() as u128 * 600;
+        let elapsed_ms = elapsed.as_millis().min(duration_ms - 1);
+        let roll_index = ((elapsed_ms / 600) as usize).min(rolls.len() - 1);
+        let frame_in_roll = (elapsed_ms % 600) / 100;
+        let previous_rolls = rolls[..roll_index]
+            .iter()
+            .map(u64::to_string)
+            .collect::<Vec<_>>()
+            .join(" -> ");
+        let history = if previous_rolls.is_empty() {
+            "Previous rolls: none".to_string()
+        } else {
+            format!("Previous rolls: {previous_rolls}")
+        };
+
+        if frame_in_roll < 5 {
+            let dice = [(1, 1), (2, 5), (6, 3), (4, 2), (5, 5)];
+            let (left, right) = dice[frame_in_roll as usize];
+            format!("{history} | Rolling dice: [{left}] [{right}]")
+        } else {
+            let total = rolls[roll_index];
+            let left = total.saturating_sub(6).max(1);
+            let right = total - left;
+            format!(
+                "{history} | Roll {}: [{left}] [{right}] = {total}",
+                roll_index + 1
+            )
+        }
+    }
 }
 
 impl App {
@@ -197,14 +338,16 @@ impl App {
             game,
             tab: Tab::Game,
             selected: 0,
-            slot_wager: 10,
             casino_wager: 10,
             wager_input: None,
+            guess_input: None,
             roulette_bet: RouletteBet::Red,
             coin_side: CoinSide::Heads,
             number_guess: 5,
             blackjack: None,
+            random_game_action: None,
             feedback,
+            gambling_animation: None,
             should_quit: false,
             last_tick: Instant::now(),
             save_path,
@@ -220,7 +363,6 @@ impl App {
                 Action::Multi,
                 Action::AutoClicker,
                 Action::Exponent,
-                Action::Slots,
                 Action::Rebirth,
                 Action::Reset,
                 Action::Quit,
@@ -251,6 +393,14 @@ impl App {
         self.actions()[self.selected.min(self.actions().len().saturating_sub(1))]
     }
 
+    fn displayed_action(&self) -> Action {
+        if self.selected_action() == Action::RandomGame {
+            self.random_game_action.unwrap_or(Action::RandomGame)
+        } else {
+            self.selected_action()
+        }
+    }
+
     fn selected_action_accepts_wager(&self) -> bool {
         self.tab == Tab::Casino
             && matches!(
@@ -266,6 +416,12 @@ impl App {
     }
 
     fn type_wager_digit(&mut self, digit: char) {
+        if self.selected_action() == Action::NumberGame && self.guess_input.is_some() {
+            let input = self.guess_input.as_mut().expect("guess input exists");
+            input.push(digit);
+            self.feedback = format!("Guess entry: {input}");
+            return;
+        }
         if !self.selected_action_accepts_wager() {
             return;
         }
@@ -275,6 +431,16 @@ impl App {
     }
 
     fn erase_wager_digit(&mut self) {
+        if let Some(input) = self.guess_input.as_mut() {
+            input.pop();
+            if input.is_empty() {
+                self.guess_input = None;
+                self.feedback = "Guess entry canceled.".to_string();
+            } else {
+                self.feedback = format!("Guess entry: {input}");
+            }
+            return;
+        }
         if let Some(input) = self.wager_input.as_mut() {
             input.pop();
             if input.is_empty() {
@@ -295,7 +461,13 @@ impl App {
             Ok(wager) if wager > 0 && wager <= self.game.count => {
                 self.casino_wager = wager;
                 self.wager_input = None;
-                self.feedback = format!("Wager set to {wager} reacts.");
+                if self.selected_action() == Action::NumberGame {
+                    self.guess_input = Some(String::new());
+                    self.feedback =
+                        format!("Wager set to {wager} reacts. Enter a guess from 1 to 10.");
+                } else {
+                    self.feedback = format!("Wager set to {wager} reacts.");
+                }
             }
             Ok(_) => {
                 self.feedback = format!(
@@ -309,14 +481,38 @@ impl App {
         }
     }
 
+    fn commit_number_guess(&mut self) {
+        if self.gambling_animation.is_some() {
+            return;
+        }
+        let Some(input) = self.guess_input.as_deref() else {
+            return;
+        };
+        match input.parse::<u64>() {
+            Ok(guess) if (1..=10).contains(&guess) => {
+                self.number_guess = guess;
+                self.guess_input = None;
+                self.play_number_game();
+            }
+            Ok(_) => {
+                self.feedback = "Guess must be a number from 1 to 10.".to_string();
+            }
+            Err(_) => {
+                self.feedback = "Guess is too large to represent.".to_string();
+            }
+        }
+    }
+
     fn switch_tab(&mut self) {
         self.wager_input = None;
+        self.guess_input = None;
         self.tab = self.tab.next();
         self.selected = 0;
     }
 
     fn move_selection(&mut self, delta: i32) {
         self.wager_input = None;
+        self.guess_input = None;
         let len = self.actions().len();
         if len == 0 {
             return;
@@ -330,6 +526,15 @@ impl App {
     }
 
     fn tick(&mut self) {
+        if self
+            .gambling_animation
+            .as_ref()
+            .is_some_and(|animation| animation.started.elapsed() >= animation.duration())
+        {
+            if let Some(animation) = self.gambling_animation.take() {
+                self.feedback = animation.result;
+            }
+        }
         if self.last_tick.elapsed() >= Duration::from_secs(1) {
             self.game.auto_click_tick();
             self.dirty |= self.game.auto_clickers() > 0;
@@ -347,19 +552,15 @@ impl App {
 
     fn adjust_wager(&mut self, delta: i64) {
         if self.game.count == 0 {
-            self.slot_wager = 1;
             self.casino_wager = 1;
             return;
         }
-        let current = self.slot_wager as i128;
-        let adjusted = (current + delta as i128).clamp(1, self.game.count as i128);
-        self.slot_wager = adjusted as u64;
         let casino = (self.casino_wager as i128 + delta as i128).clamp(1, self.game.count as i128);
         self.casino_wager = casino as u64;
     }
 
     fn adjust_casino_choice(&mut self, previous: bool) {
-        match self.selected_action() {
+        match self.displayed_action() {
             Action::Roulette => {
                 self.roulette_bet = if previous {
                     self.roulette_bet.previous()
@@ -368,19 +569,15 @@ impl App {
                 };
             }
             Action::CoinFlip => self.coin_side = self.coin_side.toggled(),
-            Action::NumberGame => {
-                let next = if previous {
-                    self.number_guess.saturating_sub(1)
-                } else {
-                    self.number_guess.saturating_add(1)
-                };
-                self.number_guess = next.clamp(1, 10);
-            }
+            Action::NumberGame => {}
             _ => {}
         }
     }
 
     fn activate(&mut self) {
+        if self.gambling_animation.is_some() {
+            return;
+        }
         match self.selected_action() {
             Action::Click => {
                 let gain = self.game.handle_click();
@@ -415,15 +612,48 @@ impl App {
             Action::Offline => self.buy_rebirth_upgrade(RebirthUpgradeKind::Offline),
             Action::Reset => {
                 self.game.reset_save();
-                self.slot_wager = 10;
                 self.casino_wager = 10;
+                self.random_game_action = None;
                 self.feedback = "Save reset.".to_string();
             }
             Action::Quit => self.should_quit = true,
         }
-        self.slot_wager = self.slot_wager.min(self.game.count.max(1));
         self.casino_wager = self.casino_wager.min(self.game.count.max(1));
         self.dirty = true;
+    }
+
+    fn animate_gambling_result(&mut self, action: Action, craps_rolls: Option<Vec<u64>>) {
+        self.gambling_animation = Some(GamblingAnimation {
+            action,
+            started: Instant::now(),
+            result: self.feedback.clone(),
+            craps_rolls,
+            blackjack_deal: None,
+        });
+    }
+
+    fn animate_blackjack_result(
+        &mut self,
+        visible_player: usize,
+        visible_dealer: usize,
+        order: Vec<BlackjackCardRecipient>,
+    ) {
+        let Some(hand) = self.blackjack.as_ref() else {
+            return;
+        };
+        self.gambling_animation = Some(GamblingAnimation {
+            action: Action::Blackjack,
+            started: Instant::now(),
+            result: self.feedback.clone(),
+            craps_rolls: None,
+            blackjack_deal: Some(BlackjackDealAnimation {
+                player_cards: hand.player.clone(),
+                dealer_cards: hand.dealer.clone(),
+                visible_player,
+                visible_dealer,
+                order,
+            }),
+        });
     }
 
     fn buy_upgrade(&mut self, kind: UpgradeKind) {
@@ -447,11 +677,7 @@ impl App {
             self.feedback = "You need reacts to spin.".to_string();
             return;
         }
-        let wager = if self.tab == Tab::Casino {
-            self.casino_wager.min(self.game.count)
-        } else {
-            self.slot_wager.min(self.game.count)
-        };
+        let wager = self.casino_wager.min(self.game.count);
         self.game.count -= wager;
         let result = slot_spin();
         let payout = slot_payout(result, wager);
@@ -462,6 +688,7 @@ impl App {
         } else {
             format!("Slots: {result:?} - won {payout} react(s).")
         };
+        self.animate_gambling_result(Action::Slots, None);
     }
 
     fn play_craps(&mut self) {
@@ -484,6 +711,7 @@ impl App {
                     "lost.".to_string()
                 }
             );
+            self.animate_gambling_result(Action::Craps, Some(result.rolls.clone()));
         }
     }
 
@@ -507,6 +735,7 @@ impl App {
                     "lost.".to_string()
                 }
             );
+            self.animate_gambling_result(Action::Roulette, None);
         }
     }
 
@@ -529,6 +758,7 @@ impl App {
                     "lost.".to_string()
                 }
             );
+            self.animate_gambling_result(Action::CoinFlip, None);
         }
     }
 
@@ -551,17 +781,28 @@ impl App {
                     "lost.".to_string()
                 }
             );
+            self.animate_gambling_result(Action::NumberGame, None);
         }
     }
 
     fn play_random_game(&mut self) {
-        match random_game() {
-            0 => self.play_slots(),
-            1 => self.play_blackjack(),
-            2 => self.play_craps(),
-            3 => self.play_roulette(),
-            4 => self.play_coin_flip(),
-            _ => self.play_number_game(),
+        let action = match random_game() {
+            0 => Action::Slots,
+            1 => Action::Blackjack,
+            2 => Action::Craps,
+            3 => Action::Roulette,
+            4 => Action::CoinFlip,
+            _ => Action::NumberGame,
+        };
+        self.random_game_action = Some(action);
+        match action {
+            Action::Slots => self.play_slots(),
+            Action::Blackjack => self.play_blackjack(),
+            Action::Craps => self.play_craps(),
+            Action::Roulette => self.play_roulette(),
+            Action::CoinFlip => self.play_coin_flip(),
+            Action::NumberGame => self.play_number_game(),
+            _ => unreachable!("random_game selects a casino game"),
         }
     }
 
@@ -580,24 +821,36 @@ impl App {
         self.game.count -= bet;
         let mut state = start_blackjack(bet);
         let player_score = blackjack_score(&state.player);
-        let dealer_score = blackjack_score(&state.dealer);
         if player_score == 21 {
-            state.finished = true;
-            let payout = blackjack_payout(&state);
+            state.finished_hands[0] = true;
+            let payout = blackjack_stand(&mut state);
             self.game.count = self.game.count.saturating_add(payout);
             self.game.earned = self.game.earned.saturating_add(payout);
-            self.feedback = if dealer_score == 21 {
-                "Both hit blackjack - push.".to_string()
+            self.feedback = if payout == bet {
+                "Blackjack push.".to_string()
             } else {
-                format!("Blackjack! Won {payout}!")
+                format!("Blackjack! Returned {payout} react(s).")
             };
         } else {
             self.feedback = "Your turn: hit or stand.".to_string();
         }
         self.blackjack = Some(state);
+        self.animate_blackjack_result(
+            0,
+            0,
+            vec![
+                BlackjackCardRecipient::Player,
+                BlackjackCardRecipient::Dealer,
+                BlackjackCardRecipient::Player,
+                BlackjackCardRecipient::Dealer,
+            ],
+        );
     }
 
     fn blackjack_hit(&mut self) {
+        if self.gambling_animation.is_some() {
+            return;
+        }
         let Some(state) = self.blackjack.as_mut() else {
             self.feedback = "Press Enter to deal a blackjack hand first.".to_string();
             return;
@@ -605,22 +858,90 @@ impl App {
         if state.finished {
             return;
         }
+        let is_split = state.split_player.is_some();
+        let active_hand = state.active_hand;
+        let visible_player = state.player.len();
+        let visible_dealer = state.dealer.len();
         blackjack_hit(state);
         self.dirty = true;
-        let score = blackjack_score(&state.player);
-        if score > 21 {
-            self.feedback = format!("Bust with {score}. Dealer wins.");
-        } else if score == 21 {
+        let cards = if active_hand == 1 {
+            state
+                .split_player
+                .as_deref()
+                .expect("active split hand exists")
+        } else {
+            &state.player
+        };
+        let score = blackjack_score(cards);
+        if score >= 21 {
             let payout = blackjack_stand(state);
+            if state.finished {
+                self.game.count = self.game.count.saturating_add(payout);
+                self.game.earned = self.game.earned.saturating_add(payout);
+                self.feedback = if payout == 0 {
+                    "Blackjack settled: no payout.".to_string()
+                } else {
+                    format!("Blackjack settled: returned {payout} react(s).")
+                };
+            } else {
+                self.feedback = format!(
+                    "Hand {} reached {score}. Now playing hand {}.",
+                    active_hand + 1,
+                    state.active_hand + 1
+                );
+            }
+        } else {
+            self.feedback = format!("Hand {} score: {score}. Hit or stand?", active_hand + 1);
+        }
+        if !is_split {
+            let mut order =
+                vec![BlackjackCardRecipient::Player; state.player.len() - visible_player];
+            order.extend(vec![
+                BlackjackCardRecipient::Dealer;
+                state.dealer.len() - visible_dealer
+            ]);
+            self.animate_blackjack_result(visible_player, visible_dealer, order);
+        }
+    }
+
+    fn blackjack_split(&mut self) {
+        if self.gambling_animation.is_some() {
+            return;
+        }
+        let Some(hand) = self.blackjack.as_mut() else {
+            self.feedback = "Press Enter to deal a blackjack hand first.".to_string();
+            return;
+        };
+        if !blackjack_can_split(hand) {
+            self.feedback = "Split is available only for a matching opening pair.".to_string();
+            return;
+        }
+        if self.game.count < hand.bet {
+            self.feedback = format!("You need {} more reacts to split.", hand.bet);
+            return;
+        }
+
+        self.game.count -= hand.bet;
+        if !split_blackjack_hands(hand) {
+            self.game.count = self.game.count.saturating_add(hand.bet);
+            self.feedback = "Unable to split this hand.".to_string();
+            return;
+        }
+        self.dirty = true;
+        if hand.finished_hands.iter().all(|finished| *finished) {
+            let payout = blackjack_stand(hand);
             self.game.count = self.game.count.saturating_add(payout);
             self.game.earned = self.game.earned.saturating_add(payout);
-            self.feedback = format!("21 - won {payout}!");
+            self.feedback = format!("Split hands settled: returned {payout} react(s).");
         } else {
-            self.feedback = format!("Your score: {score}. Hit or stand?");
+            self.feedback = format!("Split. Your turn on hand {}.", hand.active_hand + 1);
         }
     }
 
     fn blackjack_stand(&mut self) {
+        if self.gambling_animation.is_some() {
+            return;
+        }
         let Some(state) = self.blackjack.as_mut() else {
             self.feedback = "Press Enter to deal a blackjack hand first.".to_string();
             return;
@@ -628,20 +949,31 @@ impl App {
         if state.finished {
             return;
         }
+        let active_hand = state.active_hand;
+        let is_split = state.split_player.is_some();
+        let visible_dealer = state.dealer.len();
         let payout = blackjack_stand(state);
         self.dirty = true;
-        let player_score = blackjack_score(&state.player);
-        let dealer_score = blackjack_score(&state.dealer);
-        let feedback = if payout == 0 {
-            format!("Dealer {dealer_score}, player {player_score} - lose.")
-        } else if payout == state.bet {
-            format!("Dealer {dealer_score}, player {player_score} - push.")
+        if !state.finished {
+            self.feedback = format!(
+                "Hand {} stood. Now playing hand {}.",
+                active_hand + 1,
+                state.active_hand + 1
+            );
+            return;
+        }
+        if payout == 0 {
+            self.feedback = "Blackjack settled: no payout.".to_string();
         } else {
-            format!("Dealer {dealer_score}, player {player_score} - won {payout}!")
-        };
+            self.feedback = format!("Blackjack settled: returned {payout} react(s).");
+        }
         self.game.count = self.game.count.saturating_add(payout);
         self.game.earned = self.game.earned.saturating_add(payout);
-        self.feedback = feedback;
+        let visible_player = state.player.len();
+        let order = vec![BlackjackCardRecipient::Dealer; state.dealer.len() - visible_dealer];
+        if !is_split || !order.is_empty() {
+            self.animate_blackjack_result(visible_player, visible_dealer, order);
+        }
     }
 }
 
@@ -704,9 +1036,10 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
                 match key.code {
                     KeyCode::Char(digit) if digit.is_ascii_digit() => app.type_wager_digit(digit),
                     KeyCode::Backspace => app.erase_wager_digit(),
-                    KeyCode::Esc if app.wager_input.is_some() => {
+                    KeyCode::Esc if app.wager_input.is_some() || app.guess_input.is_some() => {
                         app.wager_input = None;
-                        app.feedback = "Wager entry canceled.".to_string();
+                        app.guess_input = None;
+                        app.feedback = "Entry canceled.".to_string();
                     }
                     KeyCode::Char('q') | KeyCode::Esc => app.should_quit = true,
                     KeyCode::Char('\t') => app.switch_tab(),
@@ -728,19 +1061,28 @@ fn run(terminal: &mut Terminal<CrosstermBackend<io::Stdout>>) -> io::Result<()> 
                         }
                     }
                     KeyCode::Char('h')
-                        if app.tab == Tab::Casino && app.selected_action() == Action::Blackjack =>
+                        if app.tab == Tab::Casino
+                            && app.displayed_action() == Action::Blackjack =>
                     {
                         app.blackjack_hit()
                     }
                     KeyCode::Char('s')
-                        if app.tab == Tab::Casino && app.selected_action() == Action::Blackjack =>
+                        if app.tab == Tab::Casino
+                            && app.displayed_action() == Action::Blackjack =>
                     {
                         app.blackjack_stand()
+                    }
+                    KeyCode::Char('p')
+                        if app.tab == Tab::Casino
+                            && app.displayed_action() == Action::Blackjack =>
+                    {
+                        app.blackjack_split()
                     }
                     KeyCode::Char('h') => app.move_selection(-1),
                     KeyCode::Char('l') => app.move_selection(1),
                     KeyCode::Char('[') => app.adjust_wager(-10),
                     KeyCode::Char(']') => app.adjust_wager(10),
+                    KeyCode::Enter if app.guess_input.is_some() => app.commit_number_guess(),
                     KeyCode::Enter if app.wager_input.is_some() => app.commit_wager_input(),
                     KeyCode::Enter | KeyCode::Char(' ') => app.activate(),
                     KeyCode::Char('r') if app.tab == Tab::Rebirth => app.activate(),
@@ -795,7 +1137,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
     let tab_titles = vec![
         Line::from(" Game "),
         Line::from(" Rebirth "),
-        Line::from(" Cosino "),
+        Line::from(" Casino "),
     ];
     let tab_index = match app.tab {
         Tab::Game => 0,
@@ -824,6 +1166,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
 
     let detail = Block::bordered().title(" Details ");
     let action = app.selected_action();
+    let displayed_action = app.displayed_action();
     let mut lines = vec![
         Line::from(Span::styled(
             action.label(),
@@ -832,14 +1175,16 @@ fn draw(frame: &mut Frame, app: &mut App) {
         Line::from(""),
         Line::from(action.description(&app.game)),
     ];
-    let wager_display = app.wager_input.clone().unwrap_or_else(|| {
-        if app.tab == Tab::Casino {
-            app.casino_wager.min(app.game.count.max(1)).to_string()
-        } else {
-            app.slot_wager.min(app.game.count.max(1)).to_string()
+    if action == Action::RandomGame {
+        if let Some(game) = app.random_game_action {
+            lines.push(upgrade_detail("Playing", game.label().to_string()));
         }
-    });
-    match action {
+    }
+    let wager_display = app
+        .wager_input
+        .clone()
+        .unwrap_or_else(|| app.casino_wager.min(app.game.count.max(1)).to_string());
+    match displayed_action {
         Action::Power => lines.push(upgrade_detail(
             "Current",
             format_upgrade_level(
@@ -926,7 +1271,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
                 },
                 wager_display,
             ));
-            match action {
+            match displayed_action {
                 Action::Roulette => {
                     lines.push(upgrade_detail("Bet", app.roulette_bet.label()));
                 }
@@ -934,25 +1279,71 @@ fn draw(frame: &mut Frame, app: &mut App) {
                     lines.push(upgrade_detail("Side", app.coin_side.label().to_string()));
                 }
                 Action::NumberGame => {
-                    lines.push(upgrade_detail("Guess", app.number_guess.to_string()));
+                    let guess_display = app
+                        .guess_input
+                        .clone()
+                        .unwrap_or_else(|| app.number_guess.to_string());
+                    lines.push(upgrade_detail(
+                        if app.guess_input.is_some() {
+                            "Enter guess"
+                        } else {
+                            "Guess"
+                        },
+                        guess_display,
+                    ));
                 }
                 Action::Blackjack => {
                     if let Some(state) = &app.blackjack {
-                        lines.push(upgrade_detail(
-                            "Player",
-                            format!(
-                                "{} ({})",
-                                format_cards(&state.player),
-                                blackjack_score(&state.player)
-                            ),
-                        ));
+                        let (visible_player, visible_dealer) =
+                            app.gambling_animation
+                                .as_ref()
+                                .and_then(|animation| {
+                                    animation.blackjack_deal.as_ref().map(|deal| {
+                                        deal.visible_counts(animation.started.elapsed())
+                                    })
+                                })
+                                .unwrap_or((state.player.len(), state.dealer.len()));
+                        if let Some(split_player) = state.split_player.as_deref() {
+                            let first_label = if state.active_hand == 0 {
+                                "Hand 1 (active)"
+                            } else {
+                                "Hand 1"
+                            };
+                            let second_label = if state.active_hand == 1 {
+                                "Hand 2 (active)"
+                            } else {
+                                "Hand 2"
+                            };
+                            lines.push(upgrade_detail(
+                                first_label,
+                                blackjack_hand_with_bet(&state.player, state.bet),
+                            ));
+                            lines.push(upgrade_detail(
+                                second_label,
+                                blackjack_hand_with_bet(
+                                    split_player,
+                                    state.split_bet.unwrap_or(state.bet),
+                                ),
+                            ));
+                        } else {
+                            lines.push(upgrade_detail(
+                                "Player",
+                                blackjack_hand_display(
+                                    &state.player[..visible_player.min(state.player.len())],
+                                ),
+                            ));
+                            lines.push(upgrade_detail(
+                                "Split",
+                                if blackjack_can_split(state) {
+                                    "Available (P)".to_string()
+                                } else {
+                                    "Unavailable".to_string()
+                                },
+                            ));
+                        }
                         lines.push(upgrade_detail(
                             "Dealer",
-                            format!(
-                                "{} ({})",
-                                format_cards(&state.dealer),
-                                blackjack_score(&state.dealer)
-                            ),
+                            blackjack_dealer_display(&state.dealer, visible_dealer, state.finished),
                         ));
                     }
                 }
@@ -962,9 +1353,17 @@ fn draw(frame: &mut Frame, app: &mut App) {
         _ => {}
     }
     lines.push(Line::from(""));
+    let feedback = app
+        .gambling_animation
+        .as_ref()
+        .map_or_else(|| app.feedback.clone(), GamblingAnimation::message);
     lines.push(Line::from(Span::styled(
-        &app.feedback,
-        Style::new().fg(Color::Green),
+        feedback,
+        Style::new().fg(if app.gambling_animation.is_some() {
+            Color::Cyan
+        } else {
+            Color::Green
+        }),
     )));
     frame.render_widget(Paragraph::new(lines).block(detail), body[1]);
 
@@ -972,7 +1371,7 @@ fn draw(frame: &mut Frame, app: &mut App) {
         Tab::Game => " ↑/↓ Navigate  Enter Select  ←/→ Adjust wager  Tab Switch  q Quit ",
         Tab::Rebirth => " ↑/↓ Navigate  Enter Buy  Tab Switch  q Quit ",
         Tab::Casino => {
-            " Type wager  Enter Set/Play  Backspace Edit  ←/→ Choice  H/S Blackjack  Tab Switch  q Quit "
+            " Type wager or guess  Enter Set/Play  Backspace Edit  ←/→ Choice  H/S/P Blackjack  Tab Switch  q Quit "
         }
     };
     frame.render_widget(Paragraph::new(footer).block(Block::bordered()), rows[3]);
@@ -999,11 +1398,49 @@ fn format_cards(cards: &[u64]) -> String {
         .join(" ")
 }
 
+fn blackjack_hand_display(cards: &[u64]) -> String {
+    if cards.is_empty() {
+        "Waiting for cards".to_string()
+    } else {
+        format!("{} ({})", format_cards(cards), blackjack_score(cards))
+    }
+}
+
+fn blackjack_dealer_display(cards: &[u64], visible_count: usize, reveal_hole_card: bool) -> String {
+    let visible_count = visible_count.min(cards.len());
+    if reveal_hole_card {
+        return blackjack_hand_display(&cards[..visible_count]);
+    }
+
+    let upcard_count = visible_count.min(1);
+    if upcard_count == 0 {
+        "Waiting for upcard".to_string()
+    } else {
+        let upcard = &cards[..upcard_count];
+        format!(
+            "{} [hidden] ({})",
+            format_cards(upcard),
+            blackjack_score(upcard)
+        )
+    }
+}
+
+fn blackjack_hand_with_bet(cards: &[u64], bet: u64) -> String {
+    format!("{} - bet {bet}", blackjack_hand_display(cards))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{blackjack_score, load_game, save_game, slot_payout, App, Tab};
+    use super::{
+        blackjack_dealer_display, blackjack_score, load_game, save_game, slot_payout, Action, App,
+        BlackjackCardRecipient, BlackjackDealAnimation, GamblingAnimation, Tab,
+    };
     use my_utilities::game_utils::clicker_game::{ClickerGame, UpgradeKind};
-    use std::{fs, path::PathBuf};
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, Instant},
+    };
 
     fn app_for_test() -> App {
         App::from_game(ClickerGame::new(), "test".to_string(), PathBuf::new())
@@ -1015,6 +1452,91 @@ mod tests {
         assert_eq!(slot_payout([5, 5, 3], 10), 20);
         assert_eq!(slot_payout([3, 3, 5], 10), 0);
         assert_eq!(slot_payout([1, 3, 5], 10), 0);
+    }
+
+    #[test]
+    fn slots_are_only_listed_in_the_casino_tab() {
+        let mut app = app_for_test();
+        assert!(!app.actions().contains(&Action::Slots));
+
+        app.tab = Tab::Casino;
+        assert!(app.actions().contains(&Action::Slots));
+    }
+
+    #[test]
+    fn craps_animation_keeps_prior_rolls_and_reveals_the_recorded_total() {
+        let animation = GamblingAnimation {
+            action: Action::Craps,
+            started: Instant::now(),
+            result: String::new(),
+            craps_rolls: Some(vec![7, 4]),
+            blackjack_deal: None,
+        };
+
+        let next_roll = animation.message_at(std::time::Duration::from_millis(650));
+        assert!(next_roll.contains("Previous rolls: 7"));
+        assert!(next_roll.contains("Rolling dice:"));
+
+        let revealed_roll = animation.message_at(std::time::Duration::from_millis(1100));
+        assert!(revealed_roll.contains("Previous rolls: 7"));
+        assert!(revealed_roll.contains("[1] [3] = 4"));
+    }
+
+    #[test]
+    fn random_game_selects_the_game_that_was_played() {
+        let mut app = app_for_test();
+        app.tab = Tab::Casino;
+        app.game.count = 100;
+        app.casino_wager = 1;
+        app.selected = app
+            .actions()
+            .iter()
+            .position(|action| *action == Action::RandomGame)
+            .expect("random game action exists");
+
+        app.play_random_game();
+
+        let animation = app
+            .gambling_animation
+            .as_ref()
+            .expect("selected random game animates");
+        assert_eq!(app.selected_action(), Action::RandomGame);
+        assert_eq!(app.displayed_action(), animation.action);
+    }
+
+    #[test]
+    fn blackjack_deals_reveal_each_card_in_order() {
+        let deal = BlackjackDealAnimation {
+            player_cards: vec![1, 10],
+            dealer_cards: vec![5, 7],
+            visible_player: 0,
+            visible_dealer: 0,
+            order: vec![
+                BlackjackCardRecipient::Player,
+                BlackjackCardRecipient::Dealer,
+                BlackjackCardRecipient::Player,
+                BlackjackCardRecipient::Dealer,
+            ],
+        };
+
+        assert_eq!(deal.visible_counts(Duration::from_millis(349)), (0, 0));
+        assert_eq!(deal.visible_counts(Duration::from_millis(350)), (1, 0));
+        assert_eq!(deal.visible_counts(Duration::from_millis(700)), (1, 1));
+        assert_eq!(deal.visible_counts(Duration::from_millis(1400)), (2, 2));
+        assert_eq!(deal.message(Duration::ZERO), "Dealing to player...");
+        assert_eq!(
+            deal.message(Duration::from_millis(350)),
+            "Dealing to dealer..."
+        );
+    }
+
+    #[test]
+    fn blackjack_dealer_hole_card_stays_hidden_until_the_hand_is_settled() {
+        assert_eq!(
+            blackjack_dealer_display(&[6, 10], 2, false),
+            "6 [hidden] (6)"
+        );
+        assert_eq!(blackjack_dealer_display(&[6, 10], 2, true), "6 10 (16)");
     }
 
     #[test]
@@ -1051,6 +1573,35 @@ mod tests {
         assert_eq!(app.casino_wager, 10);
         assert_eq!(app.game.count, 100);
         assert!(app.wager_input.is_some());
+    }
+
+    #[test]
+    fn number_game_uses_entered_guess_after_wager() {
+        let mut app = app_for_test();
+        app.tab = Tab::Casino;
+        app.selected = app
+            .actions()
+            .iter()
+            .position(|action| *action == Action::NumberGame)
+            .expect("number game action exists");
+        app.game.count = 100;
+
+        app.type_wager_digit('2');
+        app.type_wager_digit('0');
+        app.commit_wager_input();
+        assert_eq!(app.casino_wager, 20);
+        assert!(app.wager_input.is_none());
+        assert!(app.guess_input.is_some());
+
+        app.type_wager_digit('7');
+        app.commit_number_guess();
+
+        assert_eq!(app.number_guess, 7);
+        assert!(app.guess_input.is_none());
+        assert_eq!(
+            app.game.count,
+            100 - 20 + if app.feedback.contains("won") { 60 } else { 0 }
+        );
     }
 
     #[test]
