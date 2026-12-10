@@ -1,0 +1,18 @@
+[package]
+name = "my-utilities"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+path = "my-utilities-main/lib.rs"
+
+[[bin]]
+name = "my-utilities"
+path = "main.rs"
+
+[dependencies]
+crossterm = "=0.27.0"
+ratatui = "=0.26.3"
+serde = { version = "=1.0.197", features = ["derive"] }
+serde_json = "=1.0.115"
+unicode-segmentation = "=1.12.0"
