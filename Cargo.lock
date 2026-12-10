@@ -102,6 +102,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 
 [[package]]
+name = "gambling-clicker-game"
+version = "0.1.0"
+dependencies = [
+ "crossterm",
+ "my-utilities",
+ "ratatui",
+ "serde",
+ "serde_json",
+ "unicode-segmentation",
+]
+
+[[package]]
 name = "hashbrown"
 version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -187,12 +199,9 @@ dependencies = [
 [[package]]
 name = "my-utilities"
 version = "0.1.0"
+source = "git+https://github.com/thebigcoom8/my-utilities?rev=1e31a55ef8ebf8556c4e4a72185563c8fe29b580#1e31a55ef8ebf8556c4e4a72185563c8fe29b580"
 dependencies = [
- "crossterm",
- "ratatui",
  "serde",
- "serde_json",
- "unicode-segmentation",
 ]
 
 [[package]]
